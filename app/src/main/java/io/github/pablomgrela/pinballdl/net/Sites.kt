@@ -55,6 +55,12 @@ internal fun formValue(page: String, name: String): String {
 
 internal fun errorText(page: String): String {
     // <noscript> carries a generic "Javascript Disabled" error on every IP.Board page.
+    // VPUniverse daily quota: "You may only download 25 files per day. You will be able to ... after 12/12/26 11:46 PM."
+    Regex("""You may only download (\d+) files per day\.(?:\s*You will be able to download this file after ([^<.]+?)\.)?""")
+        .find(page)?.let { m ->
+            val wh = m.groupValues[2].trim()
+            return "Has llegado al límite de ${m.groupValues[1]} descargas al día" + if (wh.isNotEmpty()) " (podrás volver a partir de $wh)." else "."
+        }
     val p = Regex("<noscript>.*?</noscript>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)).replace(page, " ")
     val pats = listOf(
         """class=["'][^"']*ipsMessage_error[^"']*["'][^>]*>(.*?)</""",
@@ -68,6 +74,9 @@ internal fun errorText(page: String): String {
     }
     return ""
 }
+
+/** "...&hash=x#-33" and "...&hash=x#{url}" are the same page. */
+internal fun noFragment(u: String): String = u.substringBefore('#')
 
 internal fun join(base: String, u: String): String = base.toHttpUrlOrNull()?.resolve(u)?.toString() ?: u
 
@@ -209,7 +218,7 @@ abstract class SiteClient {
     fun download(pageUrl: String, destDir: File, rep: Reporter, progress: Progress): List<File> {
         destDir.mkdirs()
         val (page, final) = getPage(pageUrl, rep)
-        var queue = firstDownloadLinks(page, final).toMutableList()
+        var queue = firstDownloadLinks(page, final).map(::noFragment).distinct().toMutableList()
         if (queue.isEmpty()) {
             val err = errorText(page)
             throw SiteError(
@@ -227,6 +236,7 @@ abstract class SiteClient {
             val url = queue.removeAt(0)
             if (!seen.add(url)) continue
             steps++
+            if (System.getenv("PINBALL_TRACE") == "1") println("TRACE step $steps: $url")
             val resp = Http.open(url, referer = referer)
             if (!isHtml(resp)) {
                 files += streamToFile(resp, url, destDir, rep, progress)
@@ -253,7 +263,9 @@ abstract class SiteClient {
                 continue
             }
 
-            val nxt = nextDownloadLinks(body, url).filter { it !in seen }
+            // Once a file arrived, other pages are just the same download again.
+            if (files.isNotEmpty()) continue
+            val nxt = nextDownloadLinks(body, url).map(::noFragment).distinct().filter { it !in seen && it !in queue }
             if (nxt.isEmpty() && files.isEmpty()) {
                 val err = errorText(body)
                 throw SiteError("$name no entregó el archivo." + if (err.isNotEmpty()) " La web dice: $err" else "")

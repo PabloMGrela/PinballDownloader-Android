@@ -3,7 +3,11 @@ package io.github.pablomgrela.pinballdl.ui
 import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
+import androidx.compose.runtime.LaunchedEffect
+import io.github.pablomgrela.pinballdl.catalog.RomIndex
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -202,8 +206,19 @@ private fun JobCard(job: Job, vm: MainViewModel) {
 private fun AddRomDialog(job: Job, vm: MainViewModel, onDismiss: () -> Unit) {
     val ctx = LocalContext.current
     val suggestions = remember(job.id) { vm.romSuggestions(job) }
-    var name by remember { mutableStateOf(suggestions.firstOrNull() ?: "") }
-    val matches = remember(name) { if (name.length >= 2) vm.searchRoms(name) else emptyList() }
+    val missing = remember(job.id) {
+        job.warnings.firstNotNullOfOrNull { Regex("""ROM ([A-Za-z0-9_\-]{2,32}):""").find(it)?.groupValues?.get(1) }
+    }
+    var name by remember { mutableStateOf(missing ?: suggestions.firstOrNull() ?: "") }
+    val index by RomIndex.state.collectAsState()
+    LaunchedEffect(Unit) { vm.refreshRomIndex() }
+    val matches = remember(name, index.count) { if (name.length >= 2) vm.searchRoms(name) else emptyList() }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            vm.importRom(ctx, job, name, uri)
+            onDismiss()
+        }
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Añadir ROM") },
@@ -217,24 +232,50 @@ private fun AddRomDialog(job: Job, vm: MainViewModel, onDismiss: () -> Unit) {
                     value = name, onValueChange = { name = it.trim() }, singleLine = true,
                     label = { Text("ROM o mesa") }, modifier = Modifier.fillMaxWidth(),
                 )
+                Text(
+                    when {
+                        index.building -> "Cargando la lista de ROMs de VPForums… (~1 min)"
+                        index.count > 0 -> "Buscando en VPSdb y en ${index.count} ROMs de VPForums"
+                        index.message.isNotEmpty() -> index.message
+                        else -> "Buscando en VPSdb (añade tu cuenta de VPForums para buscar también allí)"
+                    },
+                    style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
                 if (suggestions.isNotEmpty()) {
                     Text("Según VPSdb, esta mesa usa:", style = MaterialTheme.typography.labelMedium)
                     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         suggestions.forEach { r -> FilterChip(selected = name == r, onClick = { name = r }, label = { Text(r) }) }
                     }
                 }
-                val others = matches.filter { it.first != name }
+                val exact = matches.any { it.first.equals(name, true) }
+                if (name.length >= 2 && !index.building) {
+                    Text(
+                        if (exact) "✓ $name está disponible para descargar" else "✗ No encuentro una ROM llamada exactamente «$name»",
+                        style = MaterialTheme.typography.bodySmall, color = if (exact) Good else Warn,
+                    )
+                }
+                val others = matches.filter { !it.first.equals(name, true) }
                 if (others.isNotEmpty()) {
-                    Text("En el catálogo:", style = MaterialTheme.typography.labelMedium)
-                    others.take(12).forEach { (rom, game) ->
+                    Text("Parecidas:", style = MaterialTheme.typography.labelMedium)
+                    others.take(15).forEach { (rom, game, source) ->
                         Row(
                             Modifier.fillMaxWidth().clickable { name = rom }.padding(vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text(rom, style = MaterialTheme.typography.bodyMedium, color = Accent, modifier = Modifier.width(110.dp))
-                            Text(game, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(rom, style = MaterialTheme.typography.bodyMedium, color = Accent, modifier = Modifier.width(100.dp))
+                            Text(game, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f))
+                            Text(source, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
+                }
+                Text("¿No está? Descárgala tú y la coloco:", style = MaterialTheme.typography.labelMedium)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(enabled = name.isNotBlank(), onClick = {
+                        val q = Uri.encode("\"${name.removeSuffix(".zip")}.zip\" pinball rom")
+                        ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=$q")))
+                    }) { Text("Buscar en la web") }
+                    OutlinedButton(onClick = { picker.launch(arrayOf("*/*")) }) { Text("Importar archivo…") }
                 }
             }
         },

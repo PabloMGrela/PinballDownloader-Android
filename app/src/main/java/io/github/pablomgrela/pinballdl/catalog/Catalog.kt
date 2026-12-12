@@ -141,6 +141,13 @@ object Catalog {
         }
     }
 
+    /** Every link this app can fetch, best first: direct files, then the account sites. */
+    fun fetchableLinks(links: List<CatalogLink>): List<CatalogLink> {
+        val ok = links.filter { !it.broken }
+        return (ok.filter { it.isDirect } + Sites.SUPPORTED.flatMap { site -> ok.filter { !it.isDirect && it.site == site } })
+            .distinctBy { it.url }
+    }
+
     /** Best link this app can fetch: a direct file first, then the account sites. */
     fun pickFetchable(links: List<CatalogLink>): CatalogLink? {
         links.firstOrNull { it.isDirect && !it.broken }?.let { return it }

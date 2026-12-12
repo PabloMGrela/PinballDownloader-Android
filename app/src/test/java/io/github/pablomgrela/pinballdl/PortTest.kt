@@ -145,12 +145,31 @@ class PortTest {
             val c = Sites.forSite(site)!!
             c.login(rep)
             println("LIVE $site session=${c.checkSession()}")
+            if (site == "VPUniverse") continue // 25 downloads/day per account: don't spend them in tests
             // A small ROM hosted on this site
             val link = rs.flatMap { it.validRomLinks }.firstOrNull { it.site == site && it.label.isNotEmpty() }
                 ?: continue
             val dest = File(out, "dl_$site").apply { deleteRecursively() }
             val files = Sites.download(link.url, dest, rep) { _, _ -> }
             for (f in files) println("LIVE $site ${link.label}: ${f.name} ${f.length()} bytes ${Archives.classify(f)}")
+        }
+        // VPForums ROM index: full build, then a ROM that VPSdb doesn't know
+        if (creds.has("VPForums")) {
+            val dir = File(out, "romindex").apply { mkdirs() }
+            val t0 = System.currentTimeMillis()
+            io.github.pablomgrela.pinballdl.catalog.RomIndex.ensure(dir, rep)
+            val st = io.github.pablomgrela.pinballdl.catalog.RomIndex.state.value
+            println("LIVE index ${st.count} ROMs in ${(System.currentTimeMillis() - t0) / 1000}s")
+            val vps = rs.flatMap { it.validRomLinks }.map { it.label.lowercase() }.toSet()
+            val extra = listOf("taf_l5", "agent777", "memlane", "zankor").firstOrNull {
+                it !in vps && io.github.pablomgrela.pinballdl.catalog.RomIndex.find(it) != null
+            }
+            println("LIVE index search 'addams': " + io.github.pablomgrela.pinballdl.catalog.RomIndex.search("addams").take(3))
+            if (extra != null) {
+                val e = io.github.pablomgrela.pinballdl.catalog.RomIndex.find(extra)!!
+                val got = Sites.download(e.url, File(out, "dl_index").apply { deleteRecursively() }, rep) { _, _ -> }
+                println("LIVE index ROM not in VPSdb: $extra -> " + got.map { "${it.name} ${Archives.classify(it)}" })
+            }
         }
     }
 }

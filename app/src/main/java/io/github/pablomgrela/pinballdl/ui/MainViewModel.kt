@@ -12,6 +12,7 @@ import io.github.pablomgrela.pinballdl.catalog.Catalog
 import io.github.pablomgrela.pinballdl.catalog.CatalogRelease
 import io.github.pablomgrela.pinballdl.catalog.CatalogRepo
 import io.github.pablomgrela.pinballdl.catalog.Filters
+import io.github.pablomgrela.pinballdl.catalog.RomIndex
 import io.github.pablomgrela.pinballdl.dl.DownloadService
 import io.github.pablomgrela.pinballdl.dl.Job
 import io.github.pablomgrela.pinballdl.dl.Jobs
@@ -76,6 +77,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 msg = "No se pudo actualizar el catálogo: ${e.message}"
             }
             catalog.value = CatalogState(false, releases.value.size, CatalogRepo.fetchedAt(ctx), msg)
+            refreshRomIndex()
         }
     }
 
@@ -109,7 +111,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             val c = Sites.forSite(site) ?: return@withContext false to "Web desconocida"
             try {
                 c.login()
-                if (c.checkSession()) true to "Sesión iniciada correctamente"
+                if (c.checkSession()) {
+                    if (site == "VPForums") refreshRomIndex()
+                    true to "Sesión iniciada correctamente"
+                }
                 else false to "El login respondió, pero la sesión no se mantiene"
             } catch (e: Exception) {
                 false to (e.message ?: e.toString())
@@ -121,7 +126,58 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun romSuggestions(job: Job): List<String> =
         CatalogRepo.releases.find { it.fileId == job.fileId }?.romNames ?: emptyList()
 
-    fun searchRoms(q: String): List<Pair<String, String>> = Catalog.searchRoms(CatalogRepo.releases, q)
+    /** (rom, game, source) from VPSdb and the VPForums ROM index. */
+    fun searchRoms(q: String): List<Triple<String, String, String>> {
+        val out = LinkedHashMap<String, Triple<String, String, String>>()
+        Catalog.searchRoms(CatalogRepo.releases, q).forEach { (r, g) -> out.putIfAbsent(r.lowercase(), Triple(r, g, "VPSdb")) }
+        RomIndex.search(q).forEach { (r, g) -> out.putIfAbsent(r.lowercase(), Triple(r, g, "VPForums")) }
+        val n = q.trim().lowercase()
+        return out.values.sortedBy { !it.first.lowercase().startsWith(n) }.take(40)
+    }
+
+    /** Builds/refreshes the VPForums ROM index in the background when there is an account. */
+    fun refreshRomIndex(force: Boolean = false) {
+        viewModelScope.launch(Dispatchers.IO) {
+            RomIndex.load(ctx.filesDir)
+            if ((force || RomIndex.isStale) && Credentials.has("VPForums") && !RomIndex.state.value.building) {
+                runCatching { if (force) RomIndex.build(ctx.filesDir) else RomIndex.ensure(ctx.filesDir) }
+            }
+        }
+    }
+
+    /** Installs a ROM zip the user picked with the file chooser. */
+    fun importRom(activity: Context, job: Job, rom: String, uri: Uri) {
+        if (job.id in romBusy.value) return
+        romBusy.value = romBusy.value + (job.id to "Importando…")
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                runCatching {
+                    val display = activity.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
+                        ?.use { c -> if (c.moveToFirst()) c.getString(0) else null } ?: "rom.zip"
+                    io.github.pablomgrela.pinballdl.dl.Installer.importRom(
+                        ctx, job, rom, uri, display, io.github.pablomgrela.pinballdl.net.Reporter(),
+                    )
+                }
+            }
+            romBusy.value = romBusy.value - job.id
+            res.onSuccess { (name, f) -> romAdded(activity, job, name, f) }
+                .onFailure {
+                    android.widget.Toast.makeText(activity, "No se pudo importar: ${it.message}", android.widget.Toast.LENGTH_LONG).show()
+                }
+        }
+    }
+
+    private fun romAdded(activity: Context, job: Job, name: String, f: io.github.pablomgrela.pinballdl.dl.OutFile) {
+        Jobs.update(job.id) { j ->
+            j.copy(
+                files = j.files.filter { !it.relPath.equals(f.relPath, true) } + f,
+                warnings = j.warnings.filter { "ROM" !in it },
+                status = j.status + " · ROM $name añadida",
+            )
+        }
+        Jobs.save()
+        android.widget.Toast.makeText(activity, "ROM $name añadida a ${job.title}", android.widget.Toast.LENGTH_SHORT).show()
+    }
 
     fun addRom(activity: Context, job: Job, rom: String) {
         val name = rom.trim().removeSuffix(".zip")
@@ -141,17 +197,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
             romBusy.value = romBusy.value - job.id
-            res.onSuccess { f ->
-                Jobs.update(job.id) { j ->
-                    j.copy(
-                        files = j.files.filter { !it.relPath.equals(f.relPath, true) } + f,
-                        warnings = j.warnings.filter { "ROM" !in it },
-                        status = j.status + " · ROM $name añadida",
-                    )
-                }
-                Jobs.save()
-                android.widget.Toast.makeText(activity, "ROM $name añadida a ${job.title}", android.widget.Toast.LENGTH_SHORT).show()
-            }.onFailure {
+            res.onSuccess { f -> romAdded(activity, job, name, f) }.onFailure {
                 android.widget.Toast.makeText(activity, "No se pudo añadir $name: ${it.message}", android.widget.Toast.LENGTH_LONG).show()
             }
         }

@@ -70,6 +70,25 @@ fun AccountsScreen(vm: MainViewModel) {
             }
             Text("Actualizar catálogo")
         }
+        val idx by io.github.pablomgrela.pinballdl.catalog.RomIndex.state.collectAsState()
+        Text(
+            "ROMs de VPForums: " + when {
+                idx.building -> "cargando…"
+                idx.count > 0 -> "${idx.count} ROMs · actualizado " +
+                    DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(idx.builtAt))
+                Credentials.has("VPForums") -> "sin cargar"
+                else -> "necesita tu cuenta de VPForums"
+            },
+            style = MaterialTheme.typography.bodyMedium,
+        )
+        if (idx.message.isNotEmpty()) Text(idx.message, style = MaterialTheme.typography.bodySmall, color = Warn)
+        OutlinedButton(onClick = { vm.refreshRomIndex(force = true) }, enabled = !idx.building && Credentials.has("VPForums")) {
+            if (idx.building) {
+                CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                Spacer(Modifier.width(8.dp))
+            }
+            Text("Actualizar ROMs de VPForums")
+        }
         Text(
             "Las mesas se guardan en Download/Pinball/<Mesa>/ con la ROM en pinmame/roms/ y el backglass junto a la " +
                 "mesa. Proyecto no oficial; respeta las condiciones de cada web y los derechos de las ROMs.",

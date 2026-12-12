@@ -10,6 +10,7 @@ import io.github.pablomgrela.pinballdl.catalog.Catalog
 import io.github.pablomgrela.pinballdl.catalog.CatalogLink
 import io.github.pablomgrela.pinballdl.catalog.CatalogRelease
 import io.github.pablomgrela.pinballdl.catalog.CatalogRepo
+import io.github.pablomgrela.pinballdl.catalog.RomIndex
 import io.github.pablomgrela.pinballdl.net.Reporter
 import io.github.pablomgrela.pinballdl.net.Sites
 import java.io.File
@@ -38,6 +39,23 @@ object Installer {
         else Sites.download(link.url, dest, rep, prog)
     }
 
+    /** Tries each link until one works; the error lists what every source said. */
+    private fun fetchAny(links: List<CatalogLink>, dest: File, rep: Reporter, label: String): Pair<CatalogLink, List<File>> {
+        val errors = mutableListOf<String>()
+        for ((i, link) in Catalog.fetchableLinks(links).withIndex()) {
+            rep.check()
+            try {
+                return link to fetch(link, File(dest, "src$i"), rep, label)
+            } catch (e: io.github.pablomgrela.pinballdl.net.CancelledError) {
+                throw e
+            } catch (e: Exception) {
+                errors.add("${link.site}: ${e.message}")
+                rep.log("${link.site} falló, pruebo otra fuente…")
+            }
+        }
+        throw IllegalStateException(errors.joinToString(" · ").ifEmpty { "ninguna web descargable" })
+    }
+
     private fun vpxFiles(stage: File) = stage.walkTopDown().filter { it.isFile && it.extension.equals("vpx", true) }.toList()
     private fun b2sFiles(dir: File) = dir.walkTopDown().filter { it.isFile && it.extension.equals("directb2s", true) }.toList()
 
@@ -50,9 +68,10 @@ object Installer {
         try {
             stage.mkdirs()
             // 1) Table
-            val tableLink = Catalog.pickFetchable(r.validLinks)
-                ?: throw IllegalStateException("Esta mesa solo está en webs que esta app no puede descargar (${r.sites.joinToString()}).")
-            val files = fetch(tableLink, File(work, "dl_table"), rep, "Mesa")
+            if (Catalog.pickFetchable(r.validLinks) == null) {
+                throw IllegalStateException("Esta mesa solo está en webs que esta app no puede descargar (${r.sites.joinToString()}).")
+            }
+            val files = fetchAny(r.validLinks, File(work, "dl_table"), rep, "Mesa").second
             val skipped = placeFiles(files, stage, work, rep)
             val vpxs = vpxFiles(stage)
             if (vpxs.isEmpty()) {
@@ -64,12 +83,11 @@ object Installer {
 
             // 2) Backglass (skipped if the table pack already brought one)
             if (b2sFiles(stage).isEmpty() && r.validB2sLinks.isNotEmpty()) {
-                val link = Catalog.pickFetchable(r.validB2sLinks)
-                if (link == null) {
+                if (Catalog.pickFetchable(r.validB2sLinks) == null) {
                     warnings.add("Backglass: solo está en ${r.validB2sLinks.first().site}, descárgalo desde la web")
                 } else try {
                     rep.check()
-                    val got = fetch(link, File(work, "dl_b2s"), rep, "Backglass")
+                    val got = fetchAny(r.validB2sLinks, File(work, "dl_b2s"), rep, "Backglass").second
                     var n = 0
                     for (f in got) {
                         when (Archives.classify(f)) {
@@ -209,7 +227,7 @@ object Installer {
         }
         // 2) Download the VPSdb ROM entry with that exact name
         return try {
-            downloadRomZip(rom, r.validRomLinks, work, rep).copyTo(File(romsDir, "$rom.zip"), true)
+            downloadRomZip(ctx, rom, r.validRomLinks, work, rep).copyTo(File(romsDir, "$rom.zip"), true)
             null
         } catch (e: io.github.pablomgrela.pinballdl.net.CancelledError) {
             throw e
@@ -219,14 +237,32 @@ object Installer {
     }
 
     /** Downloads ROM [rom] from VPSdb links and returns the <rom>.zip file. Throws with the reason. */
-    fun downloadRomZip(rom: String, preferred: List<CatalogLink>, work: File, rep: Reporter): File {
+    fun downloadRomZip(ctx: Context, rom: String, preferred: List<CatalogLink>, work: File, rep: Reporter): File {
         val want = "$rom.zip".lowercase()
-        val cands = preferred.filter { it.label.equals(rom, true) } + Catalog.findRomLinks(CatalogRepo.releases, rom)
-        val link = Catalog.pickFetchable(cands)
-            ?: throw IllegalStateException(
-                if (cands.isNotEmpty()) "solo está en ${cands.first().site}, descárgala desde la web" else "no está en VPSdb"
+        val cands = (preferred.filter { it.label.equals(rom, true) } + Catalog.findRomLinks(CatalogRepo.releases, rom))
+            .toMutableList()
+        if (Catalog.pickFetchable(cands) == null) {
+            // Not in VPSdb (or only on sites we can't fetch): look in the VPForums ROM section.
+            RomIndex.ensure(ctx.filesDir, rep)
+            RomIndex.find(rom)?.let { cands.add(it.link()) }
+        }
+        if (Catalog.pickFetchable(cands) == null) {
+            throw IllegalStateException(
+                if (cands.isNotEmpty()) "solo está en ${cands.first().site}, descárgala desde la web"
+                else if (RomIndex.state.value.count > 0) "no está en VPSdb ni en la sección de ROMs de VPForums"
+                else "no está en VPSdb (añade tu cuenta de VPForums para buscar también allí)"
             )
-        val got = fetch(link, File(work, "dl_rom_$rom"), rep, "ROM $rom")
+        }
+        // If every VPSdb source fails (e.g. VPUniverse daily limit), also try the VPForums ROM section.
+        val (link, got) = try {
+            fetchAny(cands, File(work, "dl_rom_$rom"), rep, "ROM $rom")
+        } catch (e: io.github.pablomgrela.pinballdl.net.CancelledError) {
+            throw e
+        } catch (e: Exception) {
+            RomIndex.ensure(ctx.filesDir, rep)
+            val extra = RomIndex.find(rom)?.link()?.takeIf { l -> cands.none { it.url == l.url } } ?: throw e
+            fetchAny(listOf(extra), File(work, "dl_rom_${rom}_vpf"), rep, "ROM $rom")
+        }
         val pool = mutableListOf<File>()
         for (f in got) {
             if (f.name.lowercase() != want && Archives.isArchive(f) && Archives.classify(f) != Kind.ROM_ZIP) {
@@ -242,15 +278,25 @@ object Installer {
         return chosen
     }
 
+    private fun romTarget(job: Job, rom: String): String {
+        val vpxRel = job.files.firstOrNull { it.relPath.endsWith(".vpx", true) }?.relPath ?: ""
+        val tableDir = vpxRel.substringBeforeLast('/', "")
+        return (if (tableDir.isEmpty()) "" else "$tableDir/") + "pinmame/roms/$rom.zip"
+    }
+
+    private fun saveRom(ctx: Context, job: Job, rom: String, zip: File, rep: Reporter): OutFile {
+        val rel = romTarget(job, rom)
+        val cr = ctx.contentResolver
+        // Replace an earlier copy of this ROM in the folder, if we made one.
+        job.files.filter { it.relPath.equals(rel, true) }.forEach { runCatching { cr.delete(Uri.parse(it.uri), null, null) } }
+        return saveFile(ctx, zip, sanitizeFolder(job.title), rel, rep)
+    }
+
     /**
      * Adds ROM [rom] to a table that was already saved: downloads it and writes
      * Download/Pinball/<folder>/<table dir>/pinmame/roms/<rom>.zip. Returns the new file.
      */
     fun addRom(ctx: Context, job: Job, rom: String, rep: Reporter): OutFile {
-        val folder = sanitizeFolder(job.title)
-        val vpxRel = job.files.firstOrNull { it.relPath.endsWith(".vpx", true) }?.relPath ?: ""
-        val tableDir = vpxRel.substringBeforeLast('/', "")
-        val rel = (if (tableDir.isEmpty()) "" else "$tableDir/") + "pinmame/roms/$rom.zip"
         val work = File(ctx.cacheDir, "work/rom_${System.currentTimeMillis()}")
         try {
             val release = CatalogRepo.releases.find { it.fileId == job.fileId }
@@ -261,11 +307,41 @@ object Installer {
                         ctx.contentResolver.openInputStream(Uri.parse(uri))!!.use { i -> f.outputStream().use { i.copyTo(it) } }
                     }
                 }.getOrNull()
-            } ?: downloadRomZip(rom, release?.validRomLinks ?: emptyList(), work, rep)
-            val cr = ctx.contentResolver
-            // Replace an earlier copy of this ROM in the folder, if we made one.
-            job.files.filter { it.relPath.equals(rel, true) }.forEach { runCatching { cr.delete(Uri.parse(it.uri), null, null) } }
-            return saveFile(ctx, zip, folder, rel, rep)
+            } ?: downloadRomZip(ctx, rom, release?.validRomLinks ?: emptyList(), work, rep)
+            return saveRom(ctx, job, rom, zip, rep)
+        } finally {
+            work.deleteRecursively()
+        }
+    }
+
+    /**
+     * Installs a ROM the user downloaded themselves (picked with the file chooser). Accepts the
+     * ROM zip itself, or an archive that contains <rom>.zip. Saved as <rom>.zip, the exact name
+     * the table script asks for. Returns (rom name used, new file).
+     */
+    fun importRom(ctx: Context, job: Job, romName: String, source: Uri, displayName: String, rep: Reporter): Pair<String, OutFile> {
+        val work = File(ctx.cacheDir, "work/import_${System.currentTimeMillis()}").apply { mkdirs() }
+        try {
+            val safeName = displayName.substringAfterLast('/').ifEmpty { "rom.zip" }
+            val picked = File(work, safeName)
+            ctx.contentResolver.openInputStream(source)!!.use { i -> picked.outputStream().use { i.copyTo(it) } }
+            if (!Archives.isArchive(picked)) throw IllegalStateException("$safeName no es un .zip/.7z/.rar")
+            val rom = romName.trim().removeSuffix(".zip").ifEmpty { picked.nameWithoutExtension }
+            val want = "$rom.zip".lowercase()
+            val zip = when {
+                picked.name.lowercase() == want || Archives.classify(picked) == Kind.ROM_ZIP -> picked
+                else -> {
+                    // An archive that wraps the ROM zip (e.g. "Super Mario ROMs.7z" with smb3.zip inside)
+                    val x = File(work, "x")
+                    Archives.extract(picked, x, rep)
+                    val inner = x.walkTopDown().filter { it.isFile }.toList()
+                    inner.firstOrNull { it.name.lowercase() == want }
+                        ?: inner.filter { Archives.classify(it) == Kind.ROM_ZIP }.singleOrNull()
+                        ?: if (picked.extension.equals("zip", true)) picked
+                        else throw IllegalStateException("No encuentro $rom.zip dentro de $safeName")
+                }
+            }
+            return rom to saveRom(ctx, job, rom, zip, rep)
         } finally {
             work.deleteRecursively()
         }
