@@ -91,7 +91,7 @@ object Installer {
             } else if (b2sFiles(stage).isNotEmpty()) {
                 extras.add("backglass (incluido)")
             }
-            renameLoneB2s(tableDir)
+            renameB2s(tableDir)?.let { extras.add(it) }
 
             // 3) ROMs: the exact name each table script asks for
             rep.log("Comprobando qué ROM necesita la mesa...")
@@ -159,13 +159,23 @@ object Installer {
         return skipped
     }
 
-    /** VPX looks for the backglass by the table's name: Table.vpx -> Table.directb2s. */
-    private fun renameLoneB2s(dir: File) {
+    /**
+     * VPX looks for the backglass by the table's name: Table.vpx -> Table.directb2s.
+     * With several backglasses and none named like the table, prefer a "FullDMD" one
+     * (the plainest name, e.g. "b2s FullDMD" over "b2s FullDMD flashy"), else the plainest.
+     * Returns a note for the summary, or null if nothing was renamed.
+     */
+    internal fun renameB2s(dir: File): String? {
         val vpx = dir.listFiles().orEmpty().filter { it.isFile && it.extension.equals("vpx", true) }
         val b2s = dir.listFiles().orEmpty().filter { it.isFile && it.extension.equals("directb2s", true) }
-        if (vpx.size == 1 && b2s.size == 1 && !b2s[0].nameWithoutExtension.equals(vpx[0].nameWithoutExtension, true)) {
-            b2s[0].renameTo(File(dir, vpx[0].nameWithoutExtension + ".directb2s"))
-        }
+        if (vpx.size != 1 || b2s.isEmpty()) return null
+        val stem = vpx[0].nameWithoutExtension
+        if (b2s.any { it.nameWithoutExtension.equals(stem, true) }) return null
+        val pick = b2s.filter { it.name.contains("fulldmd", true) }.minByOrNull { it.name.length }
+            ?: b2s.minByOrNull { it.name.length }!!
+        val target = File(dir, "$stem.directb2s")
+        if (!pick.renameTo(target)) return null
+        return if (b2s.size > 1) "backglass «${pick.nameWithoutExtension}» elegido entre ${b2s.size}" else null
     }
 
     /** Returns null on success, or why it could not be installed. */

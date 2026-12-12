@@ -87,6 +87,28 @@ class PortTest {
         assertEquals("", detect("LoadVPM \"x\",\"y\",1\nHighScoreGameName = \"nope\"").rom)
     }
 
+    @Test
+    fun backglassChoice() {
+        val d = File(out, "b2s").apply { deleteRecursively(); mkdirs() }
+        val names = listOf(
+            "Theatre of Magic (Bally 1995) b2s 2 screen flashy.directb2s",
+            "Theatre of Magic (Bally 1995) b2s FullDMD flashy.directb2s",
+            "Theatre of Magic (Bally 1995) b2s FullDMD.directb2s",
+        )
+        names.forEach { File(d, it).writeText("x") }
+        File(d, "Theatre of magic (Bally 1995)_Bigus(MOD)4.0.vpx").writeText("x")
+        io.github.pablomgrela.pinballdl.dl.Installer.renameB2s(d)
+        val left = d.list()!!.filter { it.endsWith(".directb2s") }.sorted()
+        assertEquals(
+            listOf(
+                "Theatre of Magic (Bally 1995) b2s 2 screen flashy.directb2s",
+                "Theatre of Magic (Bally 1995) b2s FullDMD flashy.directb2s",
+                "Theatre of magic (Bally 1995)_Bigus(MOD)4.0.directb2s",
+            ),
+            left,
+        )
+    }
+
     /** Analyze one table: PINBALL_VPX=/path/to/table.vpx */
     @Test
     fun analyzeOne() {
