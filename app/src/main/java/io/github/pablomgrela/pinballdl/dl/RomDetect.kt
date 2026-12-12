@@ -12,12 +12,10 @@ import java.io.RandomAccessFile
 object RomDetect {
     data class Info(val usesPinmame: Boolean, val rom: String = "", val alternatives: List<String> = emptyList())
 
-    private val ACTIVE = Regex(
-        """^[ \t]*(?:(?:Const|Dim|Private|Public)[ \t]+)?(?:cGameName|(?:Controller)?\.GameName)[ \t]*=[ \t]*"([A-Za-z0-9_\-]{2,32})"""",
-        RegexOption.IGNORE_CASE,
-    )
-    private val COMMENTED = Regex(
-        """^[ \t]*'[ \t]*(?:Const[ \t]+)?cGameName[ \t]*=[ \t]*"([A-Za-z0-9_\-]{2,32})"""",
+    // Anywhere in a statement: "cGameName = ...", "Dim cGameName : cGameName = ...",
+    // "Case 1: cGameName = ...", "Controller.GameName = ...", ".GameName = ..." (With Controller).
+    private val ASSIGN = Regex(
+        """(?<![A-Za-z0-9_])c?GameName[ \t]*=[ \t]*"([A-Za-z0-9_\-]{2,32})"""",
         RegexOption.IGNORE_CASE,
     )
     private val PIN_NEEDLES = listOf("loadvpm", "vpinmame.controller")
@@ -85,13 +83,45 @@ object RomDetect {
         var rom = ""
         val alts = mutableListOf<String>()
         for (line in nameLines.values) {
-            val m = ACTIVE.find(line)
-            if (m != null && rom.isEmpty()) {
-                rom = m.groupValues[1]
-                continue
+            val code = stripComment(line)
+            for (m in ASSIGN.findAll(code)) {
+                val name = m.groupValues[1]
+                if (rom.isEmpty()) rom = name else if (name != rom && name !in alts) alts.add(name)
             }
-            COMMENTED.find(line)?.let { if (it.groupValues[1] !in alts) alts.add(it.groupValues[1]) }
+            // Commented-out alternatives: ' cGameName = "mm_109b"
+            for (m in ASSIGN.findAll(line.substring(code.length))) {
+                val name = m.groupValues[1]
+                if (name !in alts) alts.add(name)
+            }
         }
         return Info(true, rom, alts.filter { it != rom })
+    }
+
+    /**
+     * First of [candidates] that appears as a quoted string ("mm_109c") in the table file, in file
+     * order. Used when the ROM is chosen in a way we can't read (variables, RomSet menus...).
+     */
+    fun findQuoted(vpx: File, candidates: List<String>): String? {
+        if (candidates.isEmpty()) return null
+        val needles = candidates.map { "\"" + it.lowercase() + "\"" }
+        var best: Pair<Long, String>? = null
+        RandomAccessFile(vpx, "r").use { raf ->
+            val len = raf.length()
+            val buf = ByteArray(CHUNK)
+            var start = 0L
+            while (start < len) {
+                raf.seek(start)
+                val n = raf.read(buf, 0, minOf(CHUNK.toLong(), len - start).toInt())
+                if (n <= 0) break
+                val low = String(buf, 0, n, Charsets.ISO_8859_1).lowercase()
+                for ((i, nd) in needles.withIndex()) {
+                    val pos = low.indexOf(nd)
+                    if (pos >= 0 && (best == null || start + pos < best!!.first)) best = (start + pos) to candidates[i]
+                }
+                if (best != null || start + n >= len) break
+                start += (n - 64).coerceAtLeast(1)
+            }
+        }
+        return best?.second
     }
 }

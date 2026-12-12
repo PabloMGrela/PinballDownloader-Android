@@ -99,13 +99,23 @@ object Installer {
                 rep.check()
                 val info = RomDetect.analyze(vpx)
                 if (!info.usesPinmame) continue
-                if (info.rom.isEmpty()) {
-                    warnings.add("${vpx.name}: usa PinMAME pero no se pudo leer el nombre de la ROM")
-                    continue
+                var rom = info.rom
+                var note = ""
+                if (rom.isEmpty()) {
+                    // Script picks the ROM in a way we can't read: use VPSdb's ROMs for this table.
+                    val cands = r.romNames
+                    rom = RomDetect.findQuoted(vpx, cands) ?: cands.firstOrNull() ?: ""
+                    if (rom.isEmpty()) {
+                        warnings.add("${vpx.name}: usa PinMAME pero no se pudo leer el nombre de la ROM y VPSdb no lista ninguna. Usa «Añadir ROM».")
+                        continue
+                    }
+                    note = if (cands.size > 1) " (elegida entre ${cands.joinToString()} según VPSdb; si no arranca, usa «Añadir ROM»)"
+                    else " (según VPSdb)"
+                    rep.log("El script no dice la ROM; uso $rom$note")
                 }
-                when (val res = installRom(ctx, r, vpx, info.rom, stage, work, rep)) {
-                    null -> extras.add("ROM ${info.rom}")
-                    else -> warnings.add("ROM ${info.rom}: $res")
+                when (val res = installRom(ctx, r, vpx, rom, stage, work, rep)) {
+                    null -> extras.add("ROM $rom$note")
+                    else -> warnings.add("ROM $rom: $res. Puedes probar otra con «Añadir ROM».")
                 }
             }
 
@@ -188,30 +198,66 @@ object Installer {
             }
         }
         // 2) Download the VPSdb ROM entry with that exact name
-        val cands = r.validRomLinks.filter { it.label.equals(rom, true) } + Catalog.findRomLinks(CatalogRepo.releases, rom)
-        val link = Catalog.pickFetchable(cands)
-            ?: return if (cands.isNotEmpty()) "solo está en ${cands.first().site}, descárgala desde la web" else "no está en VPSdb"
         return try {
-            val got = fetch(link, File(work, "dl_rom_$rom"), rep, "ROM $rom")
-            val pool = mutableListOf<File>()
-            for (f in got) {
-                if (f.name.lowercase() != want && Archives.isArchive(f) && Archives.classify(f) != Kind.ROM_ZIP) {
-                    val x = File(work, "x_rom_${f.name}")
-                    runCatching { Archives.extract(f, x, rep) }
-                    pool += x.walkTopDown().filter { it.isFile }
-                } else pool += f
-            }
-            val exact = pool.firstOrNull { it.name.lowercase() == want }
-            val roms = pool.filter { Archives.classify(it) == Kind.ROM_ZIP }
-            val chosen = exact ?: roms.singleOrNull()
-                ?: return "la descarga no contenía $rom.zip (${got.joinToString { it.name }})"
-            chosen.copyTo(File(romsDir, "$rom.zip"), true)
-            rep.log("ROM $rom descargada de ${link.site}")
+            downloadRomZip(rom, r.validRomLinks, work, rep).copyTo(File(romsDir, "$rom.zip"), true)
             null
         } catch (e: io.github.pablomgrela.pinballdl.net.CancelledError) {
             throw e
         } catch (e: Exception) {
             e.message ?: e.toString()
+        }
+    }
+
+    /** Downloads ROM [rom] from VPSdb links and returns the <rom>.zip file. Throws with the reason. */
+    fun downloadRomZip(rom: String, preferred: List<CatalogLink>, work: File, rep: Reporter): File {
+        val want = "$rom.zip".lowercase()
+        val cands = preferred.filter { it.label.equals(rom, true) } + Catalog.findRomLinks(CatalogRepo.releases, rom)
+        val link = Catalog.pickFetchable(cands)
+            ?: throw IllegalStateException(
+                if (cands.isNotEmpty()) "solo está en ${cands.first().site}, descárgala desde la web" else "no está en VPSdb"
+            )
+        val got = fetch(link, File(work, "dl_rom_$rom"), rep, "ROM $rom")
+        val pool = mutableListOf<File>()
+        for (f in got) {
+            if (f.name.lowercase() != want && Archives.isArchive(f) && Archives.classify(f) != Kind.ROM_ZIP) {
+                val x = File(work, "x_rom_${f.name}")
+                runCatching { Archives.extract(f, x, rep) }
+                pool += x.walkTopDown().filter { it.isFile }
+            } else pool += f
+        }
+        val chosen = pool.firstOrNull { it.name.lowercase() == want }
+            ?: pool.filter { Archives.classify(it) == Kind.ROM_ZIP }.singleOrNull()
+            ?: throw IllegalStateException("la descarga no contenía $rom.zip (${got.joinToString { it.name }})")
+        rep.log("ROM $rom descargada de ${link.site}")
+        return chosen
+    }
+
+    /**
+     * Adds ROM [rom] to a table that was already saved: downloads it and writes
+     * Download/Pinball/<folder>/<table dir>/pinmame/roms/<rom>.zip. Returns the new file.
+     */
+    fun addRom(ctx: Context, job: Job, rom: String, rep: Reporter): OutFile {
+        val folder = sanitizeFolder(job.title)
+        val vpxRel = job.files.firstOrNull { it.relPath.endsWith(".vpx", true) }?.relPath ?: ""
+        val tableDir = vpxRel.substringBeforeLast('/', "")
+        val rel = (if (tableDir.isEmpty()) "" else "$tableDir/") + "pinmame/roms/$rom.zip"
+        val work = File(ctx.cacheDir, "work/rom_${System.currentTimeMillis()}")
+        try {
+            val release = CatalogRepo.releases.find { it.fileId == job.fileId }
+            val zip = Jobs.findDownloadedRom(rom)?.let { uri ->
+                runCatching {
+                    File(work, "$rom.zip").also { f ->
+                        f.parentFile?.mkdirs()
+                        ctx.contentResolver.openInputStream(Uri.parse(uri))!!.use { i -> f.outputStream().use { i.copyTo(it) } }
+                    }
+                }.getOrNull()
+            } ?: downloadRomZip(rom, release?.validRomLinks ?: emptyList(), work, rep)
+            val cr = ctx.contentResolver
+            // Replace an earlier copy of this ROM in the folder, if we made one.
+            job.files.filter { it.relPath.equals(rel, true) }.forEach { runCatching { cr.delete(Uri.parse(it.uri), null, null) } }
+            return saveFile(ctx, zip, folder, rel, rep)
+        } finally {
+            work.deleteRecursively()
         }
     }
 
@@ -251,35 +297,43 @@ object Installer {
         for (f in files) {
             rep.check()
             val rel = f.relativeTo(stage).invariantSeparatorsPath
-            val dir = rel.substringBeforeLast('/', "")
-            val values = ContentValues().apply {
-                put(MediaStore.MediaColumns.DISPLAY_NAME, f.name)
-                put(MediaStore.MediaColumns.MIME_TYPE, "application/octet-stream")
-                put(MediaStore.MediaColumns.RELATIVE_PATH, relDir(folder) + if (dir.isEmpty()) "" else "$dir/")
-                put(MediaStore.MediaColumns.IS_PENDING, 1)
-            }
-            val uri = cr.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-                ?: throw IllegalStateException("Android no dejó crear ${f.name} en Descargas")
-            try {
-                cr.openOutputStream(uri)!!.use { os ->
-                    f.inputStream().use { input ->
-                        val buf = ByteArray(262144)
-                        while (true) {
-                            val n = input.read(buf)
-                            if (n < 0) break
-                            os.write(buf, 0, n)
-                            done += n
-                            rep.progress("Guardando", done, total)
-                        }
-                    }
-                }
-                cr.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
-            } catch (e: Exception) {
-                runCatching { cr.delete(uri, null, null) }
-                throw e
-            }
-            out.add(OutFile(uri.toString(), rel, f.length()))
+            out.add(saveFile(ctx, f, folder, rel, rep) { n -> done += n; rep.progress("Guardando", done, total) })
         }
         return out
+    }
+
+    /** Writes [f] to Download/Pinball/<folder>/<rel> through MediaStore. */
+    private fun saveFile(
+        ctx: Context, f: File, folder: String, rel: String, rep: Reporter, onBytes: (Int) -> Unit = {},
+    ): OutFile {
+        val cr = ctx.contentResolver
+        val dir = rel.substringBeforeLast('/', "")
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, rel.substringAfterLast('/'))
+            put(MediaStore.MediaColumns.MIME_TYPE, "application/octet-stream")
+            put(MediaStore.MediaColumns.RELATIVE_PATH, relDir(folder) + if (dir.isEmpty()) "" else "$dir/")
+            put(MediaStore.MediaColumns.IS_PENDING, 1)
+        }
+        val uri = cr.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+            ?: throw IllegalStateException("Android no dejó crear ${rel.substringAfterLast('/')} en Descargas")
+        try {
+            cr.openOutputStream(uri)!!.use { os ->
+                f.inputStream().use { input ->
+                    val buf = ByteArray(262144)
+                    while (true) {
+                        rep.check()
+                        val n = input.read(buf)
+                        if (n < 0) break
+                        os.write(buf, 0, n)
+                        onBytes(n)
+                    }
+                }
+            }
+            cr.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
+        } catch (e: Exception) {
+            runCatching { cr.delete(uri, null, null) }
+            throw e
+        }
+        return OutFile(uri.toString(), rel, f.length())
     }
 }

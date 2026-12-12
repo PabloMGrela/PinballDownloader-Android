@@ -56,6 +56,7 @@ android {
         unitTests.all { t ->
             t.systemProperty("pinball.home", System.getProperty("user.home"))
             t.environment("PINBALL_LIVE", System.getenv("PINBALL_LIVE") ?: "")
+            t.environment("PINBALL_VPX", System.getenv("PINBALL_VPX") ?: "")
             t.testLogging { showStandardStreams = true; events("passed", "failed", "skipped") }
         }
     }

@@ -44,6 +44,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val results = MutableStateFlow<Pair<List<CatalogRelease>, Int>?>(null)
     private val releases = MutableStateFlow<List<CatalogRelease>>(emptyList())
 
+    /** Job id -> status while a ROM is being added to it. */
+    val romBusy = MutableStateFlow<Map<Long, String>>(emptyMap())
+
     /** Job id whose ZIP is being prepared for sharing. */
     val zipping = MutableStateFlow<Long?>(null)
 
@@ -112,6 +115,47 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 false to (e.message ?: e.toString())
             }
         }
+
+    // --- adding a ROM by name -----------------------------------------------
+
+    fun romSuggestions(job: Job): List<String> =
+        CatalogRepo.releases.find { it.fileId == job.fileId }?.romNames ?: emptyList()
+
+    fun searchRoms(q: String): List<Pair<String, String>> = Catalog.searchRoms(CatalogRepo.releases, q)
+
+    fun addRom(activity: Context, job: Job, rom: String) {
+        val name = rom.trim().removeSuffix(".zip")
+        if (name.isEmpty() || job.id in romBusy.value) return
+        romBusy.value = romBusy.value + (job.id to "Buscando $name…")
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                runCatching {
+                    val rep = io.github.pablomgrela.pinballdl.net.Reporter(
+                        log = { m -> romBusy.value = romBusy.value + (job.id to m) },
+                        progress = { _, d, t ->
+                            romBusy.value = romBusy.value + (job.id to
+                                if (t > 0) "ROM $name: ${d * 100 / t}%" else "ROM $name: ${d / 1024} KB")
+                        },
+                    )
+                    io.github.pablomgrela.pinballdl.dl.Installer.addRom(ctx, job, name, rep)
+                }
+            }
+            romBusy.value = romBusy.value - job.id
+            res.onSuccess { f ->
+                Jobs.update(job.id) { j ->
+                    j.copy(
+                        files = j.files.filter { !it.relPath.equals(f.relPath, true) } + f,
+                        warnings = j.warnings.filter { "ROM" !in it },
+                        status = j.status + " · ROM $name añadida",
+                    )
+                }
+                Jobs.save()
+                android.widget.Toast.makeText(activity, "ROM $name añadida a ${job.title}", android.widget.Toast.LENGTH_SHORT).show()
+            }.onFailure {
+                android.widget.Toast.makeText(activity, "No se pudo añadir $name: ${it.message}", android.widget.Toast.LENGTH_LONG).show()
+            }
+        }
+    }
 
     // --- sharing -----------------------------------------------------------
 

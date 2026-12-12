@@ -97,7 +97,7 @@ data class CatalogRelease(
         } else gameName
 
     val searchBlob: String by lazy {
-        (listOf(gameName, manufacturer, year) + authors + themes + features + listOf(version, comment) +
+        (listOf(gameName, manufacturer, year) + authors + themes + features + listOf(version, comment) + romNames +
             if (isVpw) listOf("vpw") else emptyList()).joinToString(" ").lowercase()
     }
 }
@@ -269,6 +269,20 @@ object Catalog {
             else -> matched.sortedWith(compareByDescending<CatalogRelease> { it.updatedAt }.thenBy { !it.isVpw })
         }
         return sorted.take(limit) to sorted.size
+    }
+
+    /** ROM names containing [q] (e.g. "mm_" or "addams"), with the game each belongs to. */
+    fun searchRoms(releases: List<CatalogRelease>, q: String, limit: Int = 30): List<Pair<String, String>> {
+        val needle = q.trim().lowercase()
+        if (needle.isEmpty()) return emptyList()
+        val out = LinkedHashMap<String, String>()
+        for (r in releases) for (name in r.romNames) {
+            if (out.size >= limit) break
+            if (name.lowercase() !in out.keys.map { it.lowercase() } &&
+                (needle in name.lowercase() || needle in r.gameName.lowercase())
+            ) out[name] = r.gameName
+        }
+        return out.map { it.key to it.value }.sortedBy { !it.first.lowercase().startsWith(needle) }
     }
 
     /** All catalog links for a PinMAME ROM name (case-insensitive), from any game. */

@@ -3,6 +3,13 @@ package io.github.pablomgrela.pinballdl.ui
 import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -91,7 +98,9 @@ fun DownloadsScreen(vm: MainViewModel) {
 private fun JobCard(job: Job, vm: MainViewModel) {
     val ctx = LocalContext.current
     val zipping by vm.zipping.collectAsState()
+    val romBusy by vm.romBusy.collectAsState()
     var showFiles by remember { mutableStateOf(false) }
+    var addRom by remember { mutableStateOf(false) }
     Card(
         Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
@@ -144,6 +153,18 @@ private fun JobCard(job: Job, vm: MainViewModel) {
                             Icon(if (showFiles) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown, "Archivos")
                         }
                     }
+                    val busy = romBusy[job.id]
+                    if (busy != null) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                            Spacer(Modifier.width(8.dp))
+                            Text(busy, style = MaterialTheme.typography.bodySmall)
+                        }
+                    } else {
+                        TextButton(onClick = { addRom = true }, contentPadding = PaddingValues(horizontal = 0.dp)) {
+                            Text(if (job.warnings.any { "ROM" in it }) "Añadir la ROM que falta…" else "Añadir ROM…")
+                        }
+                    }
                     if (showFiles) {
                         for (f in job.files) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -160,6 +181,7 @@ private fun JobCard(job: Job, vm: MainViewModel) {
                 }
 
                 JobState.FAILED, JobState.CANCELLED -> {
+                    // (no table saved, nothing to add a ROM to)
                     job.error?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = Bad) }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                         if (job.firstUrl.isNotEmpty()) TextButton(onClick = {
@@ -173,4 +195,55 @@ private fun JobCard(job: Job, vm: MainViewModel) {
             }
         }
     }
+    if (addRom) AddRomDialog(job, vm, onDismiss = { addRom = false })
+}
+
+@Composable
+private fun AddRomDialog(job: Job, vm: MainViewModel, onDismiss: () -> Unit) {
+    val ctx = LocalContext.current
+    val suggestions = remember(job.id) { vm.romSuggestions(job) }
+    var name by remember { mutableStateOf(suggestions.firstOrNull() ?: "") }
+    val matches = remember(name) { if (name.length >= 2) vm.searchRoms(name) else emptyList() }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Añadir ROM") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    "Escribe el nombre de la ROM (p. ej. mm_109c) o busca por mesa. Se guarda en pinmame/roms/ de ${job.title}.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                OutlinedTextField(
+                    value = name, onValueChange = { name = it.trim() }, singleLine = true,
+                    label = { Text("ROM o mesa") }, modifier = Modifier.fillMaxWidth(),
+                )
+                if (suggestions.isNotEmpty()) {
+                    Text("Según VPSdb, esta mesa usa:", style = MaterialTheme.typography.labelMedium)
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        suggestions.forEach { r -> FilterChip(selected = name == r, onClick = { name = r }, label = { Text(r) }) }
+                    }
+                }
+                val others = matches.filter { it.first != name }
+                if (others.isNotEmpty()) {
+                    Text("En el catálogo:", style = MaterialTheme.typography.labelMedium)
+                    others.take(12).forEach { (rom, game) ->
+                        Row(
+                            Modifier.fillMaxWidth().clickable { name = rom }.padding(vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(rom, style = MaterialTheme.typography.bodyMedium, color = Accent, modifier = Modifier.width(110.dp))
+                            Text(game, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(enabled = name.isNotBlank(), onClick = {
+                vm.addRom(ctx, job, name)
+                onDismiss()
+            }) { Text("Descargar ROM") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } },
+    )
 }

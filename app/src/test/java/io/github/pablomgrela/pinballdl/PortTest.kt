@@ -63,6 +63,39 @@ class PortTest {
         File(out, "roms.txt").writeText(lines.joinToString("\n") + "\n")
     }
 
+    /** Script forms the old line-start regex missed. */
+    @Test
+    fun romNameForms() {
+        val dir = File(out, "forms").apply { mkdirs() }
+        fun detect(script: String): RomDetect.Info {
+            val f = File(dir, "t.vpx")
+            f.writeText("\u0000\u0001junk\n" + script + "\n\u0000")
+            return RomDetect.analyze(f)
+        }
+        assertEquals("mm_109c", detect("LoadVPM \"01560000\", \"WPC.VBS\", 3.26\nDim cGameName : cGameName = \"mm_109c\"").rom)
+        val sel = detect("Select Case RomSet\n  Case 1: cGameName = \"taf_l7\"\n  Case 2: cGameName = \"taf_h4\"\nEnd Select\nLoadVPM \"x\",\"s11.vbs\",1")
+        assertEquals("taf_l7", sel.rom)
+        assertEquals(listOf("taf_h4"), sel.alternatives)
+        assertEquals("ij_l7", detect("With Controller\n  .GameName = \"ij_l7\" ' main\nEnd With\nLoadVPM \"x\",\"y\",1").rom)
+        val com = detect("Const cGameName = \"mm_109b\" ' or \"x\"\n'Const cGameName = \"mm_10\"\nLoadVPM \"x\",\"y\",1")
+        assertEquals("mm_109b", com.rom)
+        assertEquals(listOf("mm_10"), com.alternatives)
+        assertEquals("", detect("LoadVPM \"x\",\"y\",1\ncGameName = RomSets(1)\nRomSets = Array(\"afm_113b\", \"afm_113\")").rom)
+        val f = File(dir, "t.vpx")
+        assertEquals("afm_113b", RomDetect.findQuoted(f, listOf("afm_11", "afm_113", "afm_113b")))
+        // "highscoreGameName = ..." must not count
+        assertEquals("", detect("LoadVPM \"x\",\"y\",1\nHighScoreGameName = \"nope\"").rom)
+    }
+
+    /** Analyze one table: PINBALL_VPX=/path/to/table.vpx */
+    @Test
+    fun analyzeOne() {
+        val path = System.getenv("PINBALL_VPX") ?: ""
+        assumeTrue(path.isNotEmpty())
+        val i = RomDetect.analyze(File(path))
+        println("ONE uses=${i.usesPinmame} rom=${i.rom} alts=${i.alternatives}")
+    }
+
     @Test
     fun archives() {
         val roms = File(home, "Games/VPinballX/Tables").walkTopDown()
