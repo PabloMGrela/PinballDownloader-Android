@@ -144,36 +144,84 @@ private fun uniqueFile(dir: File, name: String): File {
     return out
 }
 
-private fun streamToFile(resp: Response, url: String, destDir: File, rep: Reporter, progress: Progress): File {
-    resp.use {
-        val body = it.body ?: throw SiteError("Respuesta vacía de $url")
-        val total = body.contentLength().coerceAtLeast(0)
-        val name = filenameFor(it.request.url.toString(), it.header("Content-Disposition"))
-        val out = uniqueFile(destDir, name)
-        val tmp = File(destDir, ".${out.name}.part")
-        rep.log("Descargando $name" + (if (total > 0) " (%.1f MB)".format(total / 1048576.0) else "") + "...")
-        var done = 0L
-        try {
-            body.byteStream().use { input ->
-                tmp.outputStream().use { fh ->
-                    val buf = ByteArray(262144)
-                    while (true) {
-                        rep.check()
-                        val n = input.read(buf)
-                        if (n < 0) break
-                        fh.write(buf, 0, n)
-                        done += n
-                        progress(done, total)
+private const val RESUME_ATTEMPTS = 8
+
+/**
+ * Streams a file response to disk. If the connection drops (screen off, Wi-Fi sleeping or
+ * switching networks...), waits and resumes from the last byte with an HTTP Range request
+ * to the same final URL; if the server ignores Range, it starts that file again.
+ */
+private fun streamToFile(
+    resp: Response, url: String, destDir: File, rep: Reporter, progress: Progress,
+    client: okhttp3.OkHttpClient = Http.client, userAgent: String = Http.USER_AGENT,
+): File {
+    val finalUrl = resp.request.url.toString()
+    val name = filenameFor(finalUrl, resp.header("Content-Disposition"))
+    val out = uniqueFile(destDir, name)
+    val tmp = File(destDir, ".${out.name}.part")
+    var total = resp.body?.contentLength()?.coerceAtLeast(0) ?: 0L
+    rep.log("Descargando $name" + (if (total > 0) " (%.1f MB)".format(total / 1048576.0) else "") + "...")
+    var done = 0L
+    var current: Response? = resp
+    var attempt = 0
+    try {
+        java.io.FileOutputStream(tmp).use { fh ->
+            val buf = ByteArray(262144)
+            while (true) {
+                try {
+                    val body = current?.body ?: throw java.io.IOException("respuesta vacía")
+                    body.byteStream().use { input ->
+                        while (true) {
+                            rep.check()
+                            val n = input.read(buf)
+                            if (n < 0) break
+                            fh.write(buf, 0, n)
+                            done += n
+                            progress(done, total)
+                        }
+                    }
+                    if (total > 0 && done < total) throw java.io.IOException("conexión cerrada antes de tiempo")
+                    break
+                } catch (e: java.io.IOException) {
+                    current?.close()
+                    current = null
+                    attempt++
+                    if (attempt > RESUME_ATTEMPTS) {
+                        throw SiteError("La descarga de $name se cortó y no se pudo reanudar (${e.message}).")
+                    }
+                    val wait = minOf(60, 3 * attempt * attempt)
+                    rep.log("Conexión perdida (${e.message}); reanudo en $wait s…")
+                    rep.sleep(wait)
+                    val req = okhttp3.Request.Builder().url(finalUrl)
+                        .header("User-Agent", userAgent)
+                        .apply { if (done > 0) header("Range", "bytes=$done-") }
+                        .build()
+                    val r = runCatching { client.newCall(req).execute() }.getOrNull() ?: continue
+                    when {
+                        r.code == 206 -> {
+                            rep.log("Reanudando $name desde %.1f MB".format(done / 1048576.0))
+                            current = r
+                        }
+                        r.isSuccessful && !isHtml(r) -> {
+                            // Server ignored Range: start this file again.
+                            fh.channel.truncate(0)
+                            fh.channel.position(0)
+                            done = 0
+                            total = r.body?.contentLength()?.coerceAtLeast(0) ?: total
+                            current = r
+                        }
+                        else -> r.close() // e.g. 503 while the network settles: try again
                     }
                 }
             }
-            if (!tmp.renameTo(out)) throw SiteError("No se pudo guardar ${out.name}")
-        } finally {
-            if (tmp.exists()) tmp.delete()
         }
-        rep.log("Descargado ${out.name} (%.1f MB)".format(done / 1048576.0))
-        return out
+        if (!tmp.renameTo(out)) throw SiteError("No se pudo guardar ${out.name}")
+    } finally {
+        current?.close()
+        if (tmp.exists()) tmp.delete()
     }
+    rep.log("Descargado ${out.name} (%.1f MB)".format(done / 1048576.0))
+    return out
 }
 
 // ---------------------------------------------------------------------------
@@ -430,7 +478,7 @@ object Sites {
             resp.close()
             throw SiteError("Esta web devolvió una página HTML (requiere iniciar sesión o descarga manual en el navegador).")
         }
-        val f = streamToFile(resp, url, dest, rep, progress)
+        val f = streamToFile(resp, url, dest, rep, progress, Http.plain, Http.APP_AGENT)
         val head = f.inputStream().use { s -> ByteArray(256).let { b -> String(b, 0, maxOf(0, s.read(b)), Charsets.ISO_8859_1) } }
             .trimStart().lowercase()
         if (head.startsWith("<!doctype html") || head.startsWith("<html") || head.startsWith("<head")) {

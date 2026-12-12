@@ -13,6 +13,7 @@ import android.os.IBinder
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import io.github.pablomgrela.pinballdl.catalog.CatalogRepo
 import io.github.pablomgrela.pinballdl.net.CancelledError
 import io.github.pablomgrela.pinballdl.net.Reporter
 import io.github.pablomgrela.pinballdl.ui.MainActivity
@@ -63,12 +64,19 @@ class DownloadService : Service() {
             .build()
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        startForeground(
-            NOTIF_ID, progressNotification("Pinball Downloader", "Preparando descarga...", null),
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
-        )
+        try {
+            startForeground(
+                NOTIF_ID, progressNotification("Pinball Downloader", "Preparando descarga...", null),
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
+            )
+        } catch (e: Exception) {
+            // Android may refuse a restart from the background; the queue resumes when the app opens.
+            stopSelf()
+            return START_NOT_STICKY
+        }
         if (worker?.isActive != true) worker = scope.launch { runQueue() }
-        return START_NOT_STICKY
+        // If the system kills the process, recreate the service and resume the saved queue.
+        return START_STICKY
     }
 
     private fun runQueue() {
@@ -94,12 +102,17 @@ class DownloadService : Service() {
 
     private fun runJob(job: Job) {
         val id = job.id
-        val release = Jobs.release(id)
+        val release = Jobs.release(id) ?: run {
+            // Resumed after the app was killed: find the table again in the cached catalog.
+            CatalogRepo.loadCached(this)
+            CatalogRepo.releases.find { it.fileId == job.fileId }
+        }
         if (release == null) {
             Jobs.update(id) { it.copy(state = JobState.FAILED, error = "La mesa ya no está en el catálogo") }
             return
         }
-        Jobs.update(id) { it.copy(state = JobState.RUNNING, status = "Conectando...", progress = null) }
+        Jobs.update(id) { it.copy(state = JobState.RUNNING, status = "Conectando...", progress = null, attempts = it.attempts + 1) }
+        Jobs.save()
         notify(job.title, "Conectando...", null, force = true)
         val rep = Reporter(
             log = { m ->

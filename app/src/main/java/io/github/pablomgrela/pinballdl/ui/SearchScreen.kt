@@ -67,10 +67,15 @@ fun SearchScreen(vm: MainViewModel, onQueued: () -> Unit) {
     val (list, total) = res ?: (emptyList<CatalogRelease>() to 0)
     val waiting = res == null && cat.loading
     var pending by remember { mutableStateOf<CatalogRelease?>(null) }
+    var askBattery by remember { mutableStateOf<CatalogRelease?>(null) }
     val listState = rememberLazyListState()
     LaunchedEffect(f) { listState.scrollToItem(0) }
 
     fun startDownload(r: CatalogRelease) {
+        if (Battery.shouldAsk(ctx)) {
+            askBattery = r
+            return
+        }
         vm.enqueue(r)
         Toast.makeText(ctx, "Añadida a Descargas: ${r.gameName}", Toast.LENGTH_SHORT).show()
     }
@@ -146,6 +151,25 @@ fun SearchScreen(vm: MainViewModel, onQueued: () -> Unit) {
                 }
             }
         }
+    }
+
+    askBattery?.let { r ->
+        AlertDialog(
+            onDismissRequest = { Battery.markAsked(ctx); askBattery = null; startDownload(r) },
+            title = { Text("Descargar con la pantalla apagada") },
+            text = {
+                Text(
+                    "Las mesas pesan cientos de MB. Para que Android no pare la descarga al bloquear el móvil, " +
+                        "permite que Pinball Downloader use la batería sin restricciones. Solo se usa mientras descarga."
+                )
+            },
+            confirmButton = {
+                Button(onClick = { Battery.request(ctx); askBattery = null; startDownload(r) }) { Text("Permitir") }
+            },
+            dismissButton = {
+                TextButton(onClick = { Battery.markAsked(ctx); askBattery = null; startDownload(r) }) { Text("Ahora no") }
+            },
+        )
     }
 
     pending?.let { r ->

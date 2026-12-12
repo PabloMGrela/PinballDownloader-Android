@@ -35,8 +35,21 @@ object Installer {
 
     private fun fetch(link: CatalogLink, dest: File, rep: Reporter, label: String): List<File> {
         val prog: (Long, Long) -> Unit = { d, t -> rep.progress(label, d, t) }
-        return if (link.isDirect) listOf(Sites.downloadDirect(link.url, dest, rep, prog))
-        else Sites.download(link.url, dest, rep, prog)
+        var attempt = 0
+        while (true) {
+            try {
+                return if (link.isDirect) listOf(Sites.downloadDirect(link.url, dest, rep, prog))
+                else Sites.download(link.url, dest, rep, prog)
+            } catch (e: java.io.IOException) {
+                // Network dropped between pages (screen off, Wi-Fi switching, 5xx): wait and retry.
+                attempt++
+                if (attempt > 4) throw e
+                val wait = 10 * attempt
+                rep.log("Sin conexión con ${link.site} (${e.message}); reintento en $wait s…")
+                rep.sleep(wait)
+                dest.deleteRecursively()
+            }
+        }
     }
 
     /** Tries each link until one works; the error lists what every source said. */

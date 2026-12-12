@@ -24,6 +24,8 @@ data class Job(
     val files: List<OutFile> = emptyList(),
     val warnings: List<String> = emptyList(),
     val error: String? = null,
+    /** How many times it was started (to stop resuming a job that keeps getting killed). */
+    val attempts: Int = 0,
 ) {
     val active get() = state == JobState.QUEUED || state == JobState.RUNNING
 }
@@ -38,8 +40,22 @@ object Jobs {
 
     fun init(ctx: Context) {
         file = File(ctx.filesDir, "jobs.json")
-        _state.value = load()
+        // Jobs that were queued or running when the app was killed are resumed
+        // (from scratch), unless they already failed that way several times.
+        _state.value = load().map { j ->
+            when {
+                !j.active -> j
+                j.attempts >= 3 -> j.copy(
+                    state = JobState.FAILED, progress = null,
+                    error = "Se interrumpió varias veces (el sistema cerró la app). Revisa los ajustes de batería y pulsa Reintentar.",
+                )
+                else -> j.copy(state = JobState.QUEUED, progress = null, status = "Reanudando tras un cierre de la app…")
+            }
+        }
+        save()
     }
+
+    fun hasPending(): Boolean = _state.value.any { it.state == JobState.QUEUED }
 
     fun enqueue(r: CatalogRelease): Job {
         val job = Job(
@@ -50,6 +66,7 @@ object Jobs {
         )
         releases[job.id] = r
         _state.update { it + job }
+        save()
         return job
     }
 
@@ -93,11 +110,11 @@ object Jobs {
     fun save() {
         val arr = JSONArray()
         for (j in _state.value) {
-            if (j.active) continue
             arr.put(
                 JSONObject()
                     .put("id", j.id).put("title", j.title).put("fileId", j.fileId).put("firstUrl", j.firstUrl)
                     .put("state", j.state.name).put("status", j.status).put("error", j.error ?: "")
+                    .put("attempts", j.attempts)
                     .put("warnings", JSONArray(j.warnings))
                     .put("files", JSONArray().apply {
                         j.files.forEach { put(JSONObject().put("uri", it.uri).put("rel", it.relPath).put("size", it.size)) }
@@ -120,6 +137,7 @@ object Jobs {
                 firstUrl = o.optString("firstUrl"),
                 state = runCatching { JobState.valueOf(o.getString("state")) }.getOrDefault(JobState.FAILED),
                 progress = 1f,
+                attempts = o.optInt("attempts"),
                 status = o.optString("status"),
                 error = o.optString("error").ifEmpty { null },
                 warnings = (0 until warns.length()).map { warns.getString(it) },

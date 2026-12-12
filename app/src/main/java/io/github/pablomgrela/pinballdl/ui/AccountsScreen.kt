@@ -56,6 +56,32 @@ fun AccountsScreen(vm: MainViewModel) {
         )
         for (site in Sites.SUPPORTED) AccountCard(site, vm)
 
+        Text("Descargas en segundo plano", style = MaterialTheme.typography.titleLarge)
+        val ctx = androidx.compose.ui.platform.LocalContext.current
+        var unrestricted by remember { mutableStateOf(Battery.unrestricted(ctx)) }
+        val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current
+        androidx.compose.runtime.DisposableEffect(lifecycle) {
+            val obs = androidx.lifecycle.LifecycleEventObserver { _, e ->
+                if (e == androidx.lifecycle.Lifecycle.Event.ON_RESUME) unrestricted = Battery.unrestricted(ctx)
+            }
+            lifecycle.lifecycle.addObserver(obs)
+            onDispose { lifecycle.lifecycle.removeObserver(obs) }
+        }
+        Text(
+            if (unrestricted) "✓ Batería sin restricciones: las descargas siguen con la pantalla apagada."
+            else "La app tiene restricciones de batería: Android puede parar las descargas al bloquear el móvil.",
+            style = MaterialTheme.typography.bodySmall, color = if (unrestricted) Good else Warn,
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (!unrestricted) Button(onClick = { Battery.request(ctx) }) { Text("Quitar restricciones") }
+            OutlinedButton(onClick = { Battery.openDontKillMyApp(ctx) }) { Text("Consejos para mi marca") }
+        }
+        Text(
+            "En Samsung, Xiaomi, Huawei u OnePlus puede hacer falta además desactivar «apps en suspensión» " +
+                "o el ahorro de batería de la marca para esta app.",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+
         Text("Catálogo", style = MaterialTheme.typography.titleLarge)
         Text(
             "VPSdb (Virtual Pinball Spreadsheet): ${cat.count} mesas" +

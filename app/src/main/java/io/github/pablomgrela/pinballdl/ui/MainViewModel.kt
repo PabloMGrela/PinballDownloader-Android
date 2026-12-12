@@ -60,6 +60,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
         refreshCatalog(force = false)
+        if (Jobs.hasPending()) DownloadService.start(ctx)
     }
 
     fun setFilters(f: Filters) {
