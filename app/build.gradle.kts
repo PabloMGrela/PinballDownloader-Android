@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -16,9 +18,27 @@ android {
         versionName = "0.1.0"
     }
 
+    // Release key lives outside the repo. Point PINBALLDL_KEYSTORE_PROPS (or
+    // ~/.android-keys/pinballdl-keystore.properties) at a file with storeFile,
+    // storePassword, keyAlias and keyPassword.
+    val keyProps = File(
+        System.getenv("PINBALLDL_KEYSTORE_PROPS")
+            ?: "${System.getProperty("user.home")}/.android-keys/pinballdl-keystore.properties"
+    )
+    if (keyProps.isFile) {
+        val p = Properties().apply { keyProps.inputStream().use { load(it) } }
+        signingConfigs.create("release") {
+            storeFile = file(p.getProperty("storeFile"))
+            storePassword = p.getProperty("storePassword")
+            keyAlias = p.getProperty("keyAlias")
+            keyPassword = p.getProperty("keyPassword")
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
+            signingConfig = signingConfigs.findByName("release")
         }
     }
     compileOptions {

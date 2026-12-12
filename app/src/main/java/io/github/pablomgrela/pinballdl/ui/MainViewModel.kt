@@ -40,7 +40,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     val catalog = MutableStateFlow(CatalogState())
     val filters = MutableStateFlow(Filters())
-    val results = MutableStateFlow<Pair<List<CatalogRelease>, Int>>(emptyList<CatalogRelease>() to 0)
+    /** null until the first search over a loaded catalog has finished. */
+    val results = MutableStateFlow<Pair<List<CatalogRelease>, Int>?>(null)
     private val releases = MutableStateFlow<List<CatalogRelease>>(emptyList())
 
     /** Job id whose ZIP is being prepared for sharing. */
@@ -49,6 +50,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     init {
         viewModelScope.launch(Dispatchers.Default) {
             combine(releases, filters) { r, f -> r to f }.collectLatest { (r, f) ->
+                if (r.isEmpty()) return@collectLatest
                 delay(150)
                 results.value = Catalog.search(r, f)
             }

@@ -64,7 +64,8 @@ fun SearchScreen(vm: MainViewModel, onQueued: () -> Unit) {
     val f by vm.filters.collectAsState()
     val res by vm.results.collectAsState()
     val cat by vm.catalog.collectAsState()
-    val (list, total) = res
+    val (list, total) = res ?: (emptyList<CatalogRelease>() to 0)
+    val waiting = res == null && cat.loading
     var pending by remember { mutableStateOf<CatalogRelease?>(null) }
     val listState = rememberLazyListState()
     LaunchedEffect(f) { listState.scrollToItem(0) }
@@ -112,7 +113,7 @@ fun SearchScreen(vm: MainViewModel, onQueued: () -> Unit) {
             )
         }
         val info = when {
-            cat.loading && cat.count == 0 -> "Cargando catálogo VPSdb…"
+            waiting -> "Cargando catálogo VPSdb…"
             else -> "$total mesas" + (if (total > list.size) " · mostrando ${list.size}" else "") +
                 (if (cat.loading) " · actualizando catálogo…" else "")
         }
@@ -122,7 +123,7 @@ fun SearchScreen(vm: MainViewModel, onQueued: () -> Unit) {
             color = if (cat.message.isNotEmpty()) Warn else MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
         )
-        if (cat.loading && cat.count == 0) {
+        if (waiting) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
         } else {
             LazyColumn(
